@@ -113,14 +113,14 @@ html[data-theme="light"] .stockout-box {
                 <option value="year">Yearly</option>
             </select>
         </div>
-    
+
         <div class="stockout-box">
             <h2 class="text-lg font-bold mb-2">Product's Sale Summary</h2>
             <p id="productPrice" class="font-semibold"></p>
             <p id="totalSales"></p>
             <p id="totalRevenue" class="font-semibold text-green-400"></p>
             <p id="revenueRate" class="font-semibold text-green-400"></p> <!-- ✅ Added Revenue Rate -->
-            <p id="totalStocks"></p> 
+            <p id="totalStocks"></p>
             <p id="salesRate"></p>
         </div>
 
@@ -156,6 +156,50 @@ function getTheme() {
         : { text: "#111827", grid: "#e5e7eb" };
 }
 
+function parseFlexibleDate(str) {
+    if (!str) return new Date(NaN);
+    const trimmed = String(str).trim();
+
+    // Handle YYYY-MM-DD cleanly in local time to avoid UTC off-by-one shifts
+    const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+    if (isoMatch) {
+        return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+    }
+
+    // Handle MM/DD/YYYY cleanly in local time
+    const slashMatch = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(trimmed);
+    if (slashMatch) {
+        return new Date(Number(slashMatch[3]), Number(slashMatch[1]) - 1, Number(slashMatch[2]));
+    }
+
+    return new Date(trimmed);
+}
+
+function pad2(num) {
+    return String(num).padStart(2, '0');
+}
+
+function formatShortMonth(dateObj) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return months[dateObj.getMonth()];
+}
+
+function formatWeekRangeLabel(startDate, endDate) {
+    const startDay = pad2(startDate.getDate());
+    const endDay = pad2(endDate.getDate());
+
+    const sameMonthAndYear =
+        startDate.getFullYear() === endDate.getFullYear() &&
+        startDate.getMonth() === endDate.getMonth();
+
+    if (sameMonthAndYear) {
+        return `${startDay}-${endDay}`;
+    }
+
+    // Cross-month format: e.g., 28-Dec.01
+    return `${startDay}-${formatShortMonth(endDate)}.${endDay}`;
+}
+
 /* ===== PROCESSING FUNCTIONS ===== */
 function processDailyData(labels, sales, revenue = []) {
     let startIndex = 0;
@@ -170,48 +214,91 @@ function processDailyData(labels, sales, revenue = []) {
     let trimmedSales = sales.slice(startIndex);
     let trimmedRevenue = revenue.length ? revenue.slice(startIndex) : [];
 
-    let newLabels = trimmedLabels.map(l => new Date(l).getDate());
+    let newLabels = trimmedLabels.map(l => parseFlexibleDate(l).getDate());
 
-    const latestDate = trimmedLabels.length ? new Date(Math.max(...trimmedLabels.map(d => new Date(d)))) : new Date();
-    const monthYear = `${String(latestDate.getMonth()+1).padStart(2,'0')}-${latestDate.getFullYear()}`;
+    const latestDate = trimmedLabels.length
+        ? new Date(Math.max(...trimmedLabels.map(d => parseFlexibleDate(d).getTime())))
+        : new Date();
+    const monthYear = `${pad2(latestDate.getMonth() + 1)}-${latestDate.getFullYear()}`;
 
-    return { 
-        labels: newLabels, 
-        sales: trimmedSales, 
+    return {
+        labels: newLabels,
+        sales: trimmedSales,
         revenue: trimmedRevenue,
-        monthYear, 
-        startIndex 
+        monthYear,
+        startIndex
     };
 }
 
-function processWeeklyData(labels, sales, revenue = [], stocks = []) {
-    let combined = [];
-    
-    labels.forEach((label, index) => {
-        let finalDate = label.includes(' - ') ? label.split(' - ')[1] : label;
-        combined.push({
-            label: finalDate,
-            dateObj: new Date(finalDate),
-            sale: sales[index],
-            revenue: revenue.length ? revenue[index] : 0,
-            stock: stocks.length ? stocks[index] : null
+function buildWeeklySeriesForMonth(rawLabels, rawSales, rawRevenue = [], rawStocks = [], monthValue) {
+    if (!monthValue) {
+        return { labels: [], sales: [], revenue: [], stocks: [] };
+    }
+
+    const [year, month] = monthValue.split('-').map(Number);
+
+    // Map any API week entries by week start & end keys so zero-sale weeks are still included
+    const apiWeeks = [];
+    rawLabels.forEach((label, index) => {
+        if (!label.includes(' - ')) return;
+        const [startStr, endStr] = label.split(' - ');
+        const startDate = parseFlexibleDate(startStr);
+        const endDate = parseFlexibleDate(endStr);
+        if (isNaN(startDate) || isNaN(endDate)) return;
+
+        apiWeeks.push({
+            startDate,
+            endDate,
+            sale: Number(rawSales[index] ?? 0),
+            revenue: Number(rawRevenue[index] ?? 0),
+            stock: Number(rawStocks[index] ?? 0)
         });
     });
 
-    combined.sort((a, b) => a.dateObj - b.dateObj);
+    // Generate calendar weeks touching the selected month (including carryover first week from prior month)
+    const firstOfMonth = new Date(year, month - 1, 1);
+    const lastOfMonth = new Date(year, month, 0);
 
-    let uniqueMap = new Map();
-    combined.forEach(item => {
-        uniqueMap.set(item.label, item);
-    });
+    // Start from the Sunday on or before the 1st of the month
+    let cursorStart = new Date(firstOfMonth);
+    cursorStart.setDate(firstOfMonth.getDate() - firstOfMonth.getDay());
 
-    let sortedUnique = Array.from(uniqueMap.values());
+    const weeks = [];
+    while (cursorStart <= lastOfMonth) {
+        const weekStart = new Date(cursorStart.getFullYear(), cursorStart.getMonth(), cursorStart.getDate());
+        const weekEnd = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 6);
+
+        // Include week if its end date (or start date) falls in the selected month
+        const endInMonth = weekEnd.getFullYear() === year && (weekEnd.getMonth() + 1) === month;
+        const startInMonth = weekStart.getFullYear() === year && (weekStart.getMonth() + 1) === month;
+
+        if (endInMonth || startInMonth) {
+            const matched = apiWeeks.find(w =>
+                w.startDate.getFullYear() === weekStart.getFullYear() &&
+                w.startDate.getMonth() === weekStart.getMonth() &&
+                w.startDate.getDate() === weekStart.getDate()
+            ) || apiWeeks.find(w =>
+                w.endDate.getFullYear() === weekEnd.getFullYear() &&
+                w.endDate.getMonth() === weekEnd.getMonth() &&
+                w.endDate.getDate() === weekEnd.getDate()
+            );
+
+            weeks.push({
+                label: formatWeekRangeLabel(weekStart, weekEnd),
+                sale: matched ? matched.sale : 0,
+                revenue: matched ? matched.revenue : 0,
+                stock: matched ? matched.stock : 0
+            });
+        }
+
+        cursorStart.setDate(cursorStart.getDate() + 7);
+    }
 
     return {
-        labels: sortedUnique.map(i => i.label),
-        sales: sortedUnique.map(i => i.sale),
-        revenue: sortedUnique.map(i => i.revenue),
-        stocks: sortedUnique.map(i => i.stock)
+        labels: weeks.map(w => w.label),
+        sales: weeks.map(w => w.sale),
+        revenue: weeks.map(w => w.revenue),
+        stocks: weeks.map(w => w.stock)
     };
 }
 
@@ -245,8 +332,8 @@ function populateMonthSelector(labels, mode = 'month') {
 
         if (label.includes(' - ')) {
             const [startStr, endStr] = label.split(' - ');
-            const start = new Date(startStr);
-            const end = new Date(endStr);
+            const start = parseFlexibleDate(startStr);
+            const end = parseFlexibleDate(endStr);
 
             if (!isNaN(start) && !isNaN(end)) {
                 months.add(`${start.getFullYear()}-${start.getMonth() + 1}`);
@@ -260,7 +347,7 @@ function populateMonthSelector(labels, mode = 'month') {
             }
             return;
         } else {
-            d = new Date(label);
+            d = parseFlexibleDate(label);
         }
 
         if (!isNaN(d)) {
@@ -294,20 +381,29 @@ function populateMonthSelector(labels, mode = 'month') {
 }
 
 function getLatestMonth(labels) {
-    const dates = labels
-        .map(d => new Date(d))
-        .filter(d => !isNaN(d));
+    const dates = [];
+
+    labels.forEach(l => {
+        if (l.includes(' - ')) {
+            const [, endStr] = l.split(' - ');
+            const end = parseFlexibleDate(endStr);
+            if (!isNaN(end)) dates.push(end);
+        } else {
+            const d = parseFlexibleDate(l);
+            if (!isNaN(d)) dates.push(d);
+        }
+    });
 
     if (!dates.length) return null;
 
-    const latest = new Date(Math.max(...dates));
+    const latest = new Date(Math.max(...dates.map(d => d.getTime())));
     return `${latest.getFullYear()}-${latest.getMonth() + 1}`;
 }
 
 function getAvailableYears(labels) {
     const years = new Set();
     labels.forEach(l => {
-        const d = new Date(l);
+        const d = parseFlexibleDate(l);
         if (!isNaN(d)) years.add(d.getFullYear());
     });
     return Array.from(years).sort((a, b) => b - a);
@@ -328,8 +424,8 @@ function filterByMonth(labels, sales, stocks, revenue, monthValue) {
 
         if (label.includes(' - ')) {
             const [startStr, endStr] = label.split(' - ');
-            const start = new Date(startStr);
-            const end = new Date(endStr);
+            const start = parseFlexibleDate(startStr);
+            const end = parseFlexibleDate(endStr);
 
             if (isNaN(start) || isNaN(end)) return;
 
@@ -345,12 +441,12 @@ function filterByMonth(labels, sales, stocks, revenue, monthValue) {
                 filteredLabels.push(label);
                 filteredSales.push(sales[index]);
                 filteredStocks.push(stocks[index] ?? null);
-                if(revenue.length) filteredRevenue.push(revenue[index] ?? 0);
+                if (revenue.length) filteredRevenue.push(revenue[index] ?? 0);
             }
 
             return;
         } else {
-            d = new Date(label);
+            d = parseFlexibleDate(label);
         }
 
         if (!isNaN(d) &&
@@ -360,7 +456,7 @@ function filterByMonth(labels, sales, stocks, revenue, monthValue) {
             filteredLabels.push(label);
             filteredSales.push(sales[index]);
             filteredStocks.push(stocks[index] ?? null);
-            if(revenue.length) filteredRevenue.push(revenue[index] ?? 0);
+            if (revenue.length) filteredRevenue.push(revenue[index] ?? 0);
         }
     });
 
@@ -374,16 +470,17 @@ function filterByMonth(labels, sales, stocks, revenue, monthValue) {
 
 /* ===== LOAD TREND ===== */
 function loadTrend(type, monthValue = null) {
-    if (monthValue !== null && type === 'day') {
+    if (monthValue !== null && (type === 'day' || type === 'week')) {
         selectedMonth = monthValue;
     }
+
     let url = `/api/product-trend/{{ $product->id }}/${type}`;
-    if(monthValue) url += `?month=${monthValue}`;
+    if (monthValue) url += `?month=${monthValue}`;
 
     fetch(url)
         .then(res => res.json())
         .then(data => {
-            if(chart) chart.destroy();
+            if (chart) chart.destroy();
             const theme = getTheme();
             const ctx = document.getElementById('chart').getContext('2d');
             const selector = document.getElementById('monthSelector');
@@ -392,8 +489,11 @@ function loadTrend(type, monthValue = null) {
             document.getElementById('productPrice').innerText =
                 `Product Price: ₱${productPrice.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
 
+            const hasAnyRawLabels = Array.isArray(data.labels) && data.labels.length > 0;
+            const hasAnyRawSales = Array.isArray(data.sales) && data.sales.some(s => Number(s) > 0);
+
             // ✅ SAFETY GUARD: Prevent NaN-NaN crashes when data is empty or all zeros
-            if (!data.labels || data.labels.length === 0 || !data.sales || data.sales.every(s => Number(s) === 0)) {
+            if (!hasAnyRawLabels || (!hasAnyRawSales && type !== 'week')) {
                 document.getElementById('totalSales').innerText = `Total Orders Completed: 0`;
                 document.getElementById('totalRevenue').innerText = `Total Revenue: ₱0.00`;
                 document.getElementById('revenueRate').innerText = `Revenue Rate: ₱0.00/${type}`;
@@ -462,9 +562,9 @@ function loadTrend(type, monthValue = null) {
                 revenue = filtered.revenue;
 
                 const processed = processDailyData(labels, sales, revenue);
-                
+
                 labels = processed.labels;
-                sales = processed.sales;   
+                sales = processed.sales;
                 revenue = processed.revenue;
                 stocks = stocks.slice(processed.startIndex);
 
@@ -488,11 +588,11 @@ function loadTrend(type, monthValue = null) {
                 let filteredRevenue = [];
 
                 labels.forEach((label, index) => {
-                    const d = new Date(label);
+                    const d = parseFlexibleDate(label);
                     if (!isNaN(d) && d.getFullYear() === year) {
                         filteredLabels.push(label);
                         filteredSales.push(sales[index]);
-                        if(revenue.length) filteredRevenue.push(revenue[index]);
+                        if (revenue.length) filteredRevenue.push(revenue[index]);
                     }
                 });
 
@@ -511,60 +611,18 @@ function loadTrend(type, monthValue = null) {
                     selectedMonth = getLatestMonth(data.labels);
                 }
 
-                const filtered = filterByMonth(data.labels, data.sales, data.stocks || [], data.revenue || [], selectedMonth);
+                const weeklySeries = buildWeeklySeriesForMonth(
+                    data.labels,
+                    data.sales,
+                    data.revenue || [],
+                    data.stocks || [],
+                    selectedMonth
+                );
 
-                labels = filtered.labels;
-                sales = filtered.sales;
-                stocks = filtered.stocks;
-                revenue = filtered.revenue;
-
-                const previousWeek = data.labels.find(label => {
-                    if (!label.includes(' - ')) return false;
-
-                    const [startStr, endStr] = label.split(' - ');
-                    const start = new Date(startStr);
-                    const end = new Date(endStr);
-
-                    const [year, month] = selectedMonth.split('-').map(Number);
-
-                    return (
-                        !isNaN(start) &&
-                        !isNaN(end) &&
-                        end.getFullYear() === year &&
-                        (end.getMonth() + 1) === month &&
-                        (start.getMonth() + 1) !== month
-                    );
-                });
-
-                if (previousWeek) {
-                    const index = data.labels.indexOf(previousWeek);
-                    const [, endStr] = previousWeek.split(' - ');
-
-                    labels.push(endStr);          
-                    sales.push(data.sales[index]); 
-                    if(data.revenue && data.revenue[index] !== undefined) {
-                        revenue.push(data.revenue[index]);
-                    }
-                    if(data.stocks && data.stocks[index] !== undefined) {
-                        stocks.push(data.stocks[index]);
-                    }
-                }
-
-                if (labels.length === 0) {
-                    selectedMonth = getLatestMonth(data.labels);
-
-                    const retry = filterByMonth(data.labels, data.sales, data.stocks || [], data.revenue || [], selectedMonth);
-                    labels = retry.labels;
-                    sales = retry.sales;
-                    stocks = retry.stocks;
-                    revenue = retry.revenue;
-                }
-
-                const processed = processWeeklyData(labels, sales, revenue, stocks);
-                labels = processed.labels;
-                sales = processed.sales;
-                revenue = processed.revenue;
-                stocks = processed.stocks;
+                labels = weeklySeries.labels;
+                sales = weeklySeries.sales;
+                revenue = weeklySeries.revenue;
+                stocks = weeklySeries.stocks;
 
                 const [y, m] = selectedMonth.split('-');
                 const formattedMonth = new Date(y, m - 1).toLocaleString('default', {
@@ -587,16 +645,16 @@ function loadTrend(type, monthValue = null) {
                         label: 'Completed Order Volume',
                         data: sales,
                         borderColor: '#60a5fa',
-                        backgroundColor: chartType==='bar' ? '#60a5fa':'rgba(96,165,250,0.15)',
-                        fill: chartType==='line',
-                        pointRadius: chartType==='line'?5:0,
-                        pointHoverRadius: chartType==='line'?7:0,
+                        backgroundColor: chartType === 'bar' ? '#60a5fa' : 'rgba(96,165,250,0.15)',
+                        fill: chartType === 'line',
+                        pointRadius: chartType === 'line' ? 5 : 0,
+                        pointHoverRadius: chartType === 'line' ? 7 : 0,
                         pointBackgroundColor: '#60a5fa',
                         pointBorderColor: '#60a5fa',
                         pointBorderWidth: 2,
                         clip: false,
                         borderWidth: 3,
-                        tension: chartType==='line'?0.4:0
+                        tension: chartType === 'line' ? 0.4 : 0
                     }]
                 },
                 options: {
@@ -611,21 +669,23 @@ function loadTrend(type, monthValue = null) {
                                 title: function(context) {
                                     const index = context[0].dataIndex;
                                     let displayLabel = context[0].chart.data.labels[index];
-                                    
+
                                     const selector = document.getElementById('monthSelector');
                                     const selectedValue = selector.value;
 
                                     if (document.getElementById('trendType').value === 'day' && selectedValue) {
                                         const [year, month] = selectedValue.split('-').map(Number);
                                         const d = new Date(year, month - 1, displayLabel);
-                                        
+
                                         if (!isNaN(d)) {
-                                            return `Date: ${
-                                                String(d.getMonth() + 1).padStart(2, '0')}/${
-                                                String(d.getDate()).padStart(2, '0')}/${
-                                                d.getFullYear()
-                                            }`;
+                                            return `Date: ${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}/${d.getFullYear()}`;
                                         }
+                                    }
+
+                                    if (document.getElementById('trendType').value === 'week' && selectedValue) {
+                                        const [year, month] = selectedValue.split('-').map(Number);
+                                        const monthName = new Date(year, month - 1).toLocaleString('default', { month: 'long' });
+                                        return `Week (${monthName} ${year}): ${displayLabel}`;
                                     }
 
                                     return `Period: ${displayLabel}`;
@@ -641,14 +701,14 @@ function loadTrend(type, monthValue = null) {
                     },
                     scales: {
                         x: {
-                            title: { display: true, text: xAxisTitle, color: theme.text, font: { size:20, weight:'bold' } },
-                            ticks: { color: theme.text, font:{size:14} },
+                            title: { display: true, text: xAxisTitle, color: theme.text, font: { size: 20, weight: 'bold' } },
+                            ticks: { color: theme.text, font: { size: 14 } },
                             grid: { color: theme.grid },
                             min: -0.5
                         },
                         y: {
-                            beginAtZero: true,   
-                            min: 0,              
+                            beginAtZero: true,
+                            min: 0,
                             title: {
                                 display: true,
                                 text: 'Orders',
@@ -670,7 +730,7 @@ function loadTrend(type, monthValue = null) {
             let totalRevenueAmount = Number(revenue.reduce((a, b) => a + Number(b), 0));
 
             let countOfDays = sales.length > 0 ? sales.length : 1;
-            
+
             let rawRate = displayedTotalStocks / countOfDays;
             let formattedRate = Number.isInteger(rawRate) ? rawRate.toLocaleString() : rawRate.toFixed(2);
 
@@ -697,13 +757,13 @@ function loadTrend(type, monthValue = null) {
 
 /* ===== EVENT LISTENERS ===== */
 document.getElementById('trendType').addEventListener('change', function () {
-    selectedMonth = null; 
+    selectedMonth = null;
     loadTrend(this.value);
 });
 
 document.getElementById('toggleChart').addEventListener('click', function(){
-    chartType = chartType==='line'?'bar':'line';
-    this.innerText = chartType==='line'?'Switch to Bar Graph':'Switch to Line Graph';
+    chartType = chartType === 'line' ? 'bar' : 'line';
+    this.innerText = chartType === 'line' ? 'Switch to Bar Graph' : 'Switch to Line Graph';
     loadTrend(document.getElementById('trendType').value, document.getElementById('monthSelector').value);
 });
 
@@ -715,7 +775,6 @@ document.getElementById('monthSelector').addEventListener('change', function() {
 loadTrend('day');
 
 new MutationObserver(() => loadTrend(document.getElementById('trendType').value, document.getElementById('monthSelector').value))
-    .observe(document.documentElement, { attributes:true, attributeFilter:['data-theme'] });
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 </script>
-
 @endsection
