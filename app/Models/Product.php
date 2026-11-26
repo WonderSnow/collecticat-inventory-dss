@@ -61,61 +61,61 @@ class Product extends Model
     ];
 
     protected static function boot()
-{
-    parent::boot();
+    {
+        parent::boot();
 
-    // Check for unique PID (sheet_id) before creating or updating
-    static::saving(function ($product) {
-        if ($product->sheet_id) {
-            $exists = static::where('sheet_id', $product->sheet_id)
-                ->where('id', '!=', $product->id) // Exclude current record on updates
-                ->exists();
+        // Check for unique PID (sheet_id) before creating or updating
+        static::saving(function ($product) {
+            if ($product->sheet_id) {
+                $exists = static::where('sheet_id', $product->sheet_id)
+                    ->where('id', '!=', $product->id) // Exclude current record on updates
+                    ->exists();
 
-            if ($exists) {
-                throw new \Exception("The PID ({$product->sheet_id}) is already assigned to another product.");
+                if ($exists) {
+                    throw new \Exception("The PID ({$product->sheet_id}) is already assigned to another product.");
+                }
             }
-        }
-    });
+        });
 
-    // When product is created
-    static::created(function ($product) {
-        InventoryAudit::create([
-            'product_id' => $product->id,
-            'user_id' => Auth::id(),
-            'card_name' => $product->name,
-            'action' => 'Created',
-            'changes' => 'All fields are new'
-        ]);
-    });
+        // When product is created
+        static::created(function ($product) {
+            InventoryAudit::create([
+                'product_id' => $product->id,
+                'user_id' => Auth::id(),
+                'card_name' => $product->name,
+                'action' => 'Created',
+                'changes' => 'All fields are new'
+            ]);
+        });
 
-    // When product is updated
-    static::updating(function ($product) {
-        $dirty = $product->getDirty();
+        // When product is updated
+        static::updating(function ($product) {
+            $dirty = $product->getDirty();
 
-        if (empty($dirty)) {
-            return;
-        }
+            if (empty($dirty)) {
+                return;
+            }
 
-        $changes = [];
+            $changes = [];
 
-        foreach ($dirty as $field => $newValue) {
-            $changes[$field] = [
-                'old' => $product->getOriginal($field),
-                'new' => $newValue
-            ];
-        }
+            foreach ($dirty as $field => $newValue) {
+                $changes[$field] = [
+                    'old' => $product->getOriginal($field),
+                    'new' => $newValue
+                ];
+            }
 
-        $action = $product->auditAction ?? 'edited';
+            $action = $product->auditAction ?? 'edited';
 
-        InventoryAudit::create([
-            'product_id' => $product->id,
-            'user_id' => auth()->id(),
-            'card_name' => $product->name,
-            'action' => $action,
-            'changes' => json_encode($changes)
-        ]);
-    });
-}
+            InventoryAudit::create([
+                'product_id' => $product->id,
+                'user_id' => auth()->id(),
+                'card_name' => $product->name,
+                'action' => $action,
+                'changes' => json_encode($changes)
+            ]);
+        });
+    }
 
     public function audits()
     {
@@ -157,5 +157,35 @@ class Product extends Model
                 $q->where('status', \App\Models\Order::STATUS_PENDING);
             })
             ->exists();
+    }
+
+    /**
+     * Fetch recommended market price from tcgph.com (cached for 12 hours).
+     */
+    public function getTcgPhPriceComparison(): array
+    {
+        $recommended = app(\App\Services\TcgPhPriceService::class)->getCachedPrice($this);
+
+        if ($recommended === null) {
+            return [
+                'has_price' => false,
+                'recommended' => null,
+                'diff' => 0,
+            ];
+        }
+
+        $current = (float) $this->price;
+        $diff = round($recommended - $current, 2);
+
+        return [
+            'has_price' => true,
+            'recommended' => $recommended,
+            'diff' => $diff,
+        ];
+    }
+
+    public function getTcgPlayerDemandTrend(): array
+    {
+        return app(\App\Services\TcgPlayerTrendService::class)->getCachedTrend($this);
     }
 }

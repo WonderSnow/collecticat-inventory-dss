@@ -2,16 +2,11 @@
 
 namespace App\Nova;
 
-use App\Nova\Actions\AddToCart;
-use App\Nova\Actions\RemoveToCart;
 use App\Nova\Actions\RunInventoryForecast;
-use Laravel\Nova\Fields\ID;
 use Illuminate\Http\Request;
 use Laravel\Nova\Fields\Text;
 use Laravel\Nova\Fields\Number;
-use Laravel\Nova\Fields\Select;
 use Laravel\Nova\Fields\Currency;
-use Laravel\Nova\Fields\Image;
 use Laravel\Nova\Fields\Sparkline;
 use Laravel\Nova\Http\Requests\NovaRequest;
 use App\Nova\Actions\RestockProduct;
@@ -19,59 +14,40 @@ use App\Nova\Actions\RestockProduct;
 class Dss extends Resource
 {
     public static $group = "";
+
     public static function availableForNavigation(Request $request)
     {
         return auth()->user()->role === \App\Models\User::ROLE_ADMIN;
     }
-    public static function label () {
+
+    public static function label()
+    {
         return "Inventory";
     }
+
     public static function authorizedToCreate(Request $request)
     {
         return false;
     }
+
     public function authorizedToUpdate(Request $request)
     {
-    // Allow Nova actions for all authorized users
-    if (auth()->user()->role === \App\Models\User::ROLE_ADMIN) {
-        return true;
+        return auth()->user()->role === \App\Models\User::ROLE_ADMIN;
     }
-
-    // Otherwise forbid standard inline updates for Admin
-    if (auth()->user()->role === \App\Models\User::ROLE_ADMIN) {
-        return false;
-    }
-
-    return false;
-}
 
     public function authorizedToDelete(Request $request)
     {
         if ($request->has('action')) return true;
         return false;
     }
-    /**
-     * The model the resource corresponds to.
-     *
-     * @var string
-     */
+
     public static $model = \App\Models\Product::class;
 
-    /**
-     * The single value that should be used to represent the resource when being displayed.
-     *
-     * @var string
-     */
-
-    public function title() {
+    public function title()
+    {
         return "$this->name (Category: $this->category, Price: $this->price)";
     }
 
-    /**
-     * The columns that should be searched.
-     *
-     * @var array
-     */
     public static $search = [
         'name',
         'category',
@@ -79,16 +55,12 @@ class Dss extends Resource
         'card_set_category'
     ];
 
-   /**
-     * Build an "index" query for the resource.
-     *
-     * @param  \Laravel\Nova\Http\Requests\NovaRequest  $request
-     * @param  \Illuminate\Database\Eloquent\Builder  $query
-     * @return \Illuminate\Database\Eloquent\Builder
-     */
     public static function indexQuery(NovaRequest $request, $query)
     {
-        // Clear existing default orders and sort products with valid predictions to the top
+        $query->with(['predictions' => function ($q) {
+            $q->latest('id');
+        }]);
+
         if (empty($request->get('orderBy'))) {
             $query->reorder()->orderByRaw("(SELECT COUNT(*) FROM predictions WHERE predictions.product_id = products.id AND sales_quantity IS NOT NULL) DESC");
         }
@@ -96,129 +68,190 @@ class Dss extends Resource
         return $query;
     }
 
-    /**
-     * Get the fields displayed by the resource.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return array
-     */
     public function fields(Request $request)
     {
         return [
             Sparkline::make('Sales Trend')
-    ->hideFromIndex()
-    ->hideFromDetail()
-    ->data(function () {
-        $results = $this->orderItems()
-            ->whereHas('order', function ($query) {
-                $query->where('status', \App\Models\Order::STATUS_CONFIRMED);
-            })
-            ->selectRaw('DATE(created_at) as date, COUNT(*) as count')
-            ->groupBy('date')
-            ->orderBy('date', 'DESC')
-            ->pluck('count')
-            ->toArray();
+                ->hideFromIndex()
+                ->hideFromDetail()
+                ->data(function () {
+                    return $this->orderItems()
+                        ->whereHas('order', function ($query) {
+                            $query->where('status', \App\Models\Order::STATUS_CONFIRMED);
+                        })
+                        ->selectRaw('DATE(created_at) as date, COUNT(*) as count')
+                        ->groupBy('date')
+                        ->orderBy('date', 'DESC')
+                        ->pluck('count')
+                        ->toArray();
+                }),
 
-        return $results;
-    }),
             Text::make('Category', 'card_set_category')->rules(['required'])->sortable(),
+
             Text::make('Name', function () {
+                $hasSales = $this->orderItems()
+                    ->whereHas('order', function ($query) {
+                        $query->where('status', \App\Models\Order::STATUS_CONFIRMED);
+                    })
+                    ->exists();
 
-    $hasSales = $this->orderItems()
-        ->whereHas('order', function ($query) {
-            $query->where('status', \App\Models\Order::STATUS_CONFIRMED);
-        })
-        ->exists();
+                if ($hasSales) {
+                    return "<a href='/demand-frequency/{$this->id}' class='text-primary font-bold'>$this->name</a>";
+                }
 
-    if ($hasSales) {
-        return "<a href='/demand-frequency/{$this->id}' class='text-primary font-bold'>$this->name</a>";
-    }
+                return $this->name;
+            })
+                ->asHtml()
+                ->sortable()
+                ->rules('required', 'max:255'),
 
-    return $this->name;
-
-})
-->asHtml()
-->sortable()
-->rules('required', 'max:255'),
             Currency::make('Price')
                 ->sortable()
                 ->rules('required', 'min:0'),
-            Number::make('Default Stock', 'default_stock')
-                ->sortable()
-                ->rules('required', 'min:0'),
-            Number::make('Current Stock', 'current_stock')
-                ->sortable()
-                ->rules('required', 'min:0'),
-            Text::make('Predictions (P/R)', function () {
 
-    $intervals = [
-        'day' => 'Next Day',
-        'week' => 'Next Week',
-        'month' => 'Next Month',
-        'year' => 'Next Year',
-    ];
+            Text::make('Marketplace Recommended Price', function () {
+                $comparison = $this->getTcgPhPriceComparison();
 
-    $data = [];
+                if (! $comparison['has_price']) {
+                    return "<span style='color: #9ca3af; font-size: 12px;'>Same Price</span>";
+                }
 
-    foreach ($intervals as $key => $label) {
-        $prediction = $this->predictions()->where('interval', $key)->latest()->first();
+                $recommended = '₱' . number_format($comparison['recommended'], 2);
+                $diff = $comparison['diff'];
 
-        if (! $prediction) {
-    $data[$key] = "<span style='color: #7755ff;' class='text-xs font-medium'>Insufficient Data.</span>";
-} else {
-            $sales = $prediction->sales_quantity;
-            $rec = $prediction->stock_recommendation;
-            $s = $rec > 0 ? '+' : '';
-            $data[$key] = "<span>{$sales} / {$s}{$rec}</span>";
-        }
+                if ($diff < 0) {
+                    $deduct = '₱' . number_format(abs($diff), 2);
+                    return "
+                        <div style='line-height: 1.35;'>
+                            <div style='font-weight: 600;'>{$recommended}</div>
+                            <div style='color: #ef4444; font-size: 12px; font-weight: 600;'>
+                                &#8595; Deduct {$deduct}
+                            </div>
+                        </div>
+                    ";
+                }
+
+                if ($diff > 0) {
+                    $add = '₱' . number_format($diff, 2);
+                    return "
+                        <div style='line-height: 1.35;'>
+                            <div style='font-weight: 600;'>{$recommended}</div>
+                            <div style='color: #22c55e; font-size: 12px; font-weight: 600;'>
+                                &#8593; Add {$add}
+                            </div>
+                        </div>
+                    ";
+                }
+
+                return "
+                    <div style='line-height: 1.35;'>
+                        <div style='font-weight: 600;'>{$recommended}</div>
+                        <div style='color: #9ca3af; font-size: 12px;'>Same Price</div>
+                    </div>
+                ";
+            })->asHtml(),
+
+            Text::make('Demand Trend', function () {
+    $trend = $this->getTcgPlayerDemandTrend();
+
+    if (! $trend['has_data']) {
+        return "<span style='color: #9ca3af; font-size: 12px;'>No Trend Data</span>";
     }
 
-    $jsonData = htmlspecialchars(json_encode($data), ENT_QUOTES, 'UTF-8');
-    $id = "pred-{$this->id}";
+    $absPct = number_format(abs($trend['percent']), 2) . '%';
+
+    if ($trend['percent'] > 0) {
+        return "
+            <div style='line-height: 1.35;'>
+                <div style='color: #22c55e; font-size: 13px; font-weight: 700;'>
+                    High (+{$absPct})
+                </div>
+            </div>
+        ";
+    }
+
+    if ($trend['percent'] < 0) {
+        return "
+            <div style='line-height: 1.35;'>
+                <div style='color: #ef4444; font-size: 13px; font-weight: 700;'>
+                    Low (-{$absPct})
+                </div>
+            </div>
+        ";
+    }
 
     return "
-        <div style='min-width:150px'>
-
-            <select 
-                onchange='
-                    var data = JSON.parse(this.dataset.pred);
-                    document.getElementById(\"{$id}\").innerHTML = data[this.value];
-                '
-                data-pred='{$jsonData}'
-                style='width:100% !important; font-size:12px !important; margin-bottom:4px !important; padding:4px !important; background-color: #000000 !important; color: #ffffff !important; border: 1px solid #374151 !important; border-radius:4px !important;'>
-                <option value='day' style='background-color: #000000; color: #ffffff;'>Next Day</option>
-                <option value='week' style='background-color: #000000; color: #ffffff;'>Next Week</option>
-                <option value='month' style='background-color: #000000; color: #ffffff;'>Next Month</option>
-                <option value='year' style='background-color: #000000; color: #ffffff;'>Next Year</option>
-            </select>
-
-            <div id='{$id}' class='dss-prediction-text' style='text-align: center !important; font-size: 16px !important;'>
-                {$data['day']}
+        <div style='line-height: 1.35;'>
+            <div style='color: #9ca3af; font-size: 12px; font-weight: 600;'>
+                Steady (0.00%)
             </div>
-
         </div>
     ";
 })->asHtml(),
+            Number::make('Default Stock', 'default_stock')
+                ->sortable()
+                ->rules('required', 'min:0'),
+
+            Number::make('Current Stock', 'current_stock')
+                ->sortable()
+                ->rules('required', 'min:0'),
+
+            Text::make('Predictions (P/R)', function () {
+                $intervals = [
+                    'day' => 'Next Day',
+                    'week' => 'Next Week',
+                    'month' => 'Next Month',
+                    'year' => 'Next Year',
+                ];
+
+                $data = [];
+                $predictionsByInterval = $this->predictions->groupBy('interval');
+
+                foreach ($intervals as $key => $label) {
+                    $prediction = $predictionsByInterval->get($key)?->first();
+
+                    if (! $prediction) {
+                        $data[$key] = "<span style='color: #7755ff;' class='text-xs font-medium'>Insufficient Data.</span>";
+                    } else {
+                        $sales = $prediction->sales_quantity;
+                        $rec = $prediction->stock_recommendation;
+                        $s = $rec > 0 ? '+' : '';
+                        $data[$key] = "<span>{$sales} / {$s}{$rec}</span>";
+                    }
+                }
+
+                $jsonData = htmlspecialchars(json_encode($data), ENT_QUOTES, 'UTF-8');
+                $id = "pred-{$this->id}";
+
+                return "
+                    <div style='min-width:150px'>
+                        <select 
+                            onchange='
+                                var data = JSON.parse(this.dataset.pred);
+                                document.getElementById(\"{$id}\").innerHTML = data[this.value];
+                            '
+                            data-pred='{$jsonData}'
+                            style='width:100% !important; font-size:12px !important; margin-bottom:4px !important; padding:4px !important; background-color: #000000 !important; color: #ffffff !important; border: 1px solid #374151 !important; border-radius:4px !important;'>
+                            <option value='day' style='background-color: #000000; color: #ffffff;'>Next Day</option>
+                            <option value='week' style='background-color: #000000; color: #ffffff;'>Next Week</option>
+                            <option value='month' style='background-color: #000000; color: #ffffff;'>Next Month</option>
+                            <option value='year' style='background-color: #000000; color: #ffffff;'>Next Year</option>
+                        </select>
+
+                        <div id='{$id}' class='dss-prediction-text' style='text-align: center !important; font-size: 16px !important;'>
+                            {$data['day']}
+                        </div>
+                    </div>
+                ";
+            })->asHtml(),
         ];
     }
 
-    /**
-     * Get the cards available for the request.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return array
-     */
     public function cards(Request $request)
     {
         return [];
     }
 
-    /**
-     * Get the filters available for the resource.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return array
-     */
     public function filters(Request $request)
     {
         return [
@@ -226,23 +259,11 @@ class Dss extends Resource
         ];
     }
 
-    /**
-     * Get the lenses available for the resource.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return array
-     */
     public function lenses(Request $request)
     {
         return [];
     }
 
-    /**
-     * Get the actions available for the resource.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return array
-     */
     public function actions(Request $request)
     {
         return [
