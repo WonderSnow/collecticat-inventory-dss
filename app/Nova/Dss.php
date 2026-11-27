@@ -61,8 +61,42 @@ class Dss extends Resource
             $q->latest('id');
         }]);
 
+        // Priority tier:
+        // 0 = Urgent: (default_stock between 1 and 5 AND current_stock < default_stock) OR (< 20%)
+        // 1 = Notice: (< 40%)
+        // 2 = Healthy: (>= 40% or default_stock <= 0)
+        $prioritySql = "
+            CASE
+                WHEN COALESCE(default_stock, 0) > 0 AND (
+                    (COALESCE(default_stock, 0) BETWEEN 1 AND 5 AND COALESCE(current_stock, 0) < COALESCE(default_stock, 0))
+                    OR ((COALESCE(current_stock, 0) * 100.0) / default_stock) < 20
+                ) THEN 0
+                WHEN COALESCE(default_stock, 0) > 0 AND ((COALESCE(current_stock, 0) * 100.0) / default_stock) < 40 THEN 1
+                ELSE 2
+            END
+        ";
+
+        $ratioSql = "
+            CASE
+                WHEN COALESCE(default_stock, 0) > 0 THEN (COALESCE(current_stock, 0) * 100.0) / default_stock
+                ELSE 999999
+            END
+        ";
+
         if (empty($request->get('orderBy'))) {
-            $query->reorder()->orderByRaw("(SELECT COUNT(*) FROM predictions WHERE predictions.product_id = products.id AND sales_quantity IS NOT NULL) DESC");
+            $query->reorder()
+                ->orderByRaw("{$prioritySql} ASC")
+                ->orderByRaw("{$ratioSql} ASC")
+                ->orderByRaw("(SELECT COUNT(*) FROM predictions WHERE predictions.product_id = products.id AND sales_quantity IS NOT NULL) DESC");
+        } else {
+            $direction = strtolower($request->get('orderByDirection', 'asc')) === 'desc' ? 'DESC' : 'ASC';
+            $column = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $request->get('orderBy'));
+
+            if ($column !== '') {
+                $query->reorder()
+                    ->orderByRaw("{$prioritySql} ASC")
+                    ->orderBy($column, $direction);
+            }
         }
 
         return $query;
@@ -152,42 +186,43 @@ class Dss extends Resource
             })->asHtml(),
 
             Text::make('Demand Trend', function () {
-    $trend = $this->getTcgPlayerDemandTrend();
+                $trend = $this->getTcgPlayerDemandTrend();
 
-    if (! $trend['has_data']) {
-        return "<span style='color: #9ca3af; font-size: 12px;'>No Trend Data</span>";
-    }
+                if (! $trend['has_data']) {
+                    return "<span style='color: #9ca3af; font-size: 12px;'>No Trend Data</span>";
+                }
 
-    $absPct = number_format(abs($trend['percent']), 2) . '%';
+                $absPct = number_format(abs($trend['percent']), 2) . '%';
 
-    if ($trend['percent'] > 0) {
-        return "
-            <div style='line-height: 1.35;'>
-                <div style='color: #22c55e; font-size: 13px; font-weight: 700;'>
-                    High (+{$absPct})
-                </div>
-            </div>
-        ";
-    }
+                if ($trend['percent'] > 0) {
+                    return "
+                        <div style='line-height: 1.35;'>
+                            <div style='color: #22c55e; font-size: 13px; font-weight: 700;'>
+                                High (+{$absPct})
+                            </div>
+                        </div>
+                    ";
+                }
 
-    if ($trend['percent'] < 0) {
-        return "
-            <div style='line-height: 1.35;'>
-                <div style='color: #ef4444; font-size: 13px; font-weight: 700;'>
-                    Low (-{$absPct})
-                </div>
-            </div>
-        ";
-    }
+                if ($trend['percent'] < 0) {
+                    return "
+                        <div style='line-height: 1.35;'>
+                            <div style='color: #ef4444; font-size: 13px; font-weight: 700;'>
+                                Low (-{$absPct})
+                            </div>
+                        </div>
+                    ";
+                }
 
-    return "
-        <div style='line-height: 1.35;'>
-            <div style='color: #9ca3af; font-size: 12px; font-weight: 600;'>
-                Steady (0.00%)
-            </div>
-        </div>
-    ";
-})->asHtml(),
+                return "
+                    <div style='line-height: 1.35;'>
+                        <div style='color: #9ca3af; font-size: 12px; font-weight: 600;'>
+                            Steady (0.00%)
+                        </div>
+                    </div>
+                ";
+            })->asHtml(),
+
             Number::make('Default Stock', 'default_stock')
                 ->sortable()
                 ->rules('required', 'min:0'),
@@ -195,6 +230,40 @@ class Dss extends Resource
             Number::make('Current Stock', 'current_stock')
                 ->sortable()
                 ->rules('required', 'min:0'),
+
+            Text::make('Stock Alert', function () {
+                $default = (float) ($this->default_stock ?? 0);
+                $current = (float) ($this->current_stock ?? 0);
+
+                if ($default <= 0) {
+                    return "<span style='color: #9ca3af; font-size: 12px;'>N/A</span>";
+                }
+
+                $pct = round(($current / $default) * 100, 1);
+                $isLowDefaultCritical = ($default >= 1 && $default <= 5 && $current < $default);
+
+                if ($isLowDefaultCritical || $pct < 20) {
+                    return "
+                        <div style='line-height: 1.35; max-width: 210px; white-space: normal;'>
+                            <div style='color: #ef4444; font-size: 12px; font-weight: 800;'>
+                                &#9888; URGENT ({$pct}%): Stock is critically low! Restock/increase immediately.
+                            </div>
+                        </div>
+                    ";
+                }
+
+                if ($pct < 40) {
+                    return "
+                        <div style='line-height: 1.35; max-width: 210px; white-space: normal;'>
+                            <div style='color: #f59e0b; font-size: 12px; font-weight: 700;'>
+                                &#9888; Notice ({$pct}%): Stock should already be restocked/increased.
+                            </div>
+                        </div>
+                    ";
+                }
+
+                return "<span style='color: #22c55e; font-size: 12px; font-weight: 600;'>Healthy ({$pct}%)</span>";
+            })->asHtml(),
 
             Text::make('Predictions (P/R)', function () {
                 $intervals = [

@@ -50,7 +50,9 @@ class Archive extends Resource
 
     public static function indexQuery(NovaRequest $request, $query)
     {
-        return $query->where('current_stock', 0);
+        return $query
+            ->where('default_stock', 0)
+            ->where('current_stock', 0);
     }
 
     /**
