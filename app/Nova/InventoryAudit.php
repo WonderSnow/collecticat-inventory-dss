@@ -6,13 +6,12 @@ use Illuminate\Http\Request;
 use Laravel\Nova\Fields\ID;
 use Laravel\Nova\Http\Requests\NovaRequest;
 use Laravel\Nova\Fields\Text;
-use Laravel\Nova\Fields\BelongsTo;
 use Laravel\Nova\Fields\DateTime;
 
 class InventoryAudit extends Resource
 {
     public static $group = "Records";
-    
+
     public static function label()
     {
         return 'Audit Trail';
@@ -101,7 +100,7 @@ class InventoryAudit extends Resource
 
             Text::make('Changes', function () {
                 $actionLower = strtolower($this->action);
-                
+
                 if ($actionLower === 'created' && empty($this->changes)) {
                     return '<span style="opacity:0.8;">All changes are applied.</span>';
                 }
@@ -175,14 +174,16 @@ class InventoryAudit extends Resource
             ->sortable(false)
             ->asHtml(),
 
-            BelongsTo::make('User', 'user', User::class),
+            Text::make('User', function () {
+                return $this->user?->name ?? 'System';
+            }),
 
             DateTime::make('Created At', function () {
                 // If this audit record is tied to a product, display the product's original created_at timestamp
                 if ($this->product_id && $product = \App\Models\Product::find($this->product_id)) {
                     return $product->created_at;
                 }
-                
+
                 // Fallback to the audit record's own timestamp
                 return $this->created_at;
             })->sortable(),
