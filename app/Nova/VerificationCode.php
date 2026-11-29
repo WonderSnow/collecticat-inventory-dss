@@ -13,11 +13,17 @@ use Laravel\Nova\Http\Requests\NovaRequest;
 class VerificationCode extends Resource
 {
     public static $group = "";
+
     public static function availableForNavigation(Request $request)
     {
-        if (auth()->user()->role === \App\Models\User::ROLE_ADMIN) return true;
-        return false;
+        return $request->user()?->isSuperAdmin() ?? false;
     }
+
+    public static function authorizedToViewAny(Request $request)
+    {
+        return $request->user()?->isSuperAdmin() ?? false;
+    }
+
     /**
      * The model the resource corresponds to.
      *

@@ -25,7 +25,11 @@ class InventoryAudit extends Resource
 
     public static function availableForNavigation(Request $request)
     {
-        return auth()->user()->role === \App\Models\User::ROLE_ADMIN;
+        if ($request->user()?->isSuperAdmin()) {
+            return false;
+        }
+
+        return $request->user()?->role === \App\Models\User::ROLE_ADMIN;
     }
 
     public function authorizedToUpdate(Request $request)
@@ -231,7 +235,10 @@ class InventoryAudit extends Resource
 
     public static function authorizedToViewAny(Request $request)
     {
-        \Log::info('InventoryAudit::authorizedToViewAny - attempting to view InventoryAudit resource');
-        return true;
+        if ($request->user()?->isSuperAdmin()) {
+            return false;
+        }
+
+        return $request->user()?->role === \App\Models\User::ROLE_ADMIN;
     }
 }

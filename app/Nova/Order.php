@@ -23,12 +23,8 @@ class Order extends Resource
     }
 
     /**
-- Build a "search" query for the given resource.
-- This is the dedicated method for Nova 3 search logic.
-     */
-    /**
-- Build a "search" query for the given resource.
-- Updated to match the exact signature required by your Nova version.
+     * Build a "search" query for the given resource.
+     * Updated to match the exact signature required by your Nova version.
      */
     public static function buildIndexQuery(
         NovaRequest $request, 
@@ -50,7 +46,6 @@ class Order extends Resource
               ->orWhereHas('employee', function ($subQuery) use ($search) {
                   $subQuery->where('name', 'like', "%{$search}%");
               })
-              // Search inside Particulars / Order Items (e.g. matching product names or item details)
               // Search inside Particulars / Order Items (matching product names only)
               ->orWhereHas('orderItems', function ($itemQuery) use ($search) {
                   if (method_exists((new \App\Models\OrderItem), 'product')) {
@@ -77,35 +72,34 @@ class Order extends Resource
         if ($request->has('action')) return true;
         return false;
     }
+
     /**
-- The model the resource corresponds to.
+     * The model the resource corresponds to.
      *
-- @var string
+     * @var string
      */
     public static $model = \App\Models\Order::class;
 
     /**
-- The single value that should be used to represent the resource when being displayed.
+     * The single value that should be used to represent the resource when being displayed.
      *
-- @var string
+     * @var string
      */
     public static $title = 'id';
 
     /**
-- The columns that should be searched.
+     * The columns that should be searched.
      *
-- @var array
+     * @var array
      */
     public static $search = [
     ];
 
-    
-
     /**
-- Get the fields displayed by the resource.
+     * Get the fields displayed by the resource.
      *
-- @param  \Illuminate\Http\Request  $request
-- @return array
+     * @param  \Illuminate\Http\Request  $request
+     * @return array
      */
     public function fields(Request $request)
     {
@@ -133,19 +127,19 @@ class Order extends Resource
                 return $this->orderItems()->count();
             })->onlyOnIndex(),
             Currency::make('Total Amount', function () {
-    return $this->orderItems()->get()->sum(function ($item) {
-        return ($item->qty ?? 0) * ($item->price ?? 0);
-    });
-})->onlyOnIndex(),
+                return $this->orderItems()->get()->sum(function ($item) {
+                    return ($item->qty ?? 0) * ($item->price ?? 0);
+                });
+            })->onlyOnIndex(),
             HasMany::make('Particulars', 'orderItems', OrderItem::class),
         ];
     }
 
     /**
-- Get the cards available for the request.
+     * Get the cards available for the request.
      *
-- @param  \Illuminate\Http\Request  $request
-- @return array
+     * @param  \Illuminate\Http\Request  $request
+     * @return array
      */
     public function cards(Request $request)
     {
@@ -153,10 +147,10 @@ class Order extends Resource
     }
 
     /**
-- Get the filters available for the resource.
+     * Get the filters available for the resource.
      *
-- @param  \Illuminate\Http\Request  $request
-- @return array
+     * @param  \Illuminate\Http\Request  $request
+     * @return array
      */
     public function filters(Request $request)
     {
@@ -164,10 +158,10 @@ class Order extends Resource
     }
 
     /**
-- Get the lenses available for the resource.
+     * Get the lenses available for the resource.
      *
-- @param  \Illuminate\Http\Request  $request
-- @return array
+     * @param  \Illuminate\Http\Request  $request
+     * @return array
      */
     public function lenses(Request $request)
     {
@@ -175,10 +169,10 @@ class Order extends Resource
     }
 
     /**
-- Get the actions available for the resource.
+     * Get the actions available for the resource.
      *
-- @param  \Illuminate\Http\Request  $request
-- @return array
+     * @param  \Illuminate\Http\Request  $request
+     * @return array
      */
     public function actions(Request $request)
     {
@@ -191,12 +185,18 @@ class Order extends Resource
             }),
         ];
     }
+
     public function employee()
-{
-    return $this->belongsTo(User::class, 'employee_id');
-}
+    {
+        return $this->belongsTo(User::class, 'employee_id');
+    }
+
     public static function availableForNavigation(Request $request)
-{
-    return true;
-}
+    {
+        if ($request->user()?->isSuperAdmin()) {
+            return false;
+        }
+
+        return true;
+    }
 }

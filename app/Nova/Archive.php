@@ -143,4 +143,13 @@ class Archive extends Resource
     {
         return [];
     }
+
+    public static function availableForNavigation(Request $request)
+    {
+        if ($request->user()?->isSuperAdmin()) {
+            return false;
+        }
+
+        return true;
+    }
 }

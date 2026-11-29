@@ -39,15 +39,15 @@ class NovaServiceProvider extends NovaApplicationServiceProvider
             \App\Nova\ArchivedUser::class,
             \App\Nova\VerificationCode::class,
         ]);
-        
+
         parent::boot();
 
         Nova::name('Collecticat');
 
         Nova::style('custom-nova-style', asset('css/nova-custom.css'));
-        
+
         // Completely remove the Save settings button from the DOM for non-admin users (Employees)
-        if (auth()->check() && auth()->user()->role !== \App\Models\User::ROLE_ADMIN) {
+        if (auth()->check() && auth()->user()->role !== \App\Models\User::ROLE_ADMIN && ! auth()->user()->isSuperAdmin()) {
             Nova::script('remove-employee-save-btn', '
                 const observer = new MutationObserver((mutations, obs) => {
                     document.querySelectorAll("button").forEach(btn => {
@@ -67,10 +67,11 @@ class NovaServiceProvider extends NovaApplicationServiceProvider
 
         // Combined Settings & User Profile Fields
         NovaSettings::addSettingsFields([
-            // Logo URL: Visible and editable ONLY by Administrators
+            // Logo URL: Visible and editable ONLY by Administrators (excluding Super Admin if restricted)
             Text::make('Logo URL', 'logo')
                 ->canSee(function ($request) {
-                    return $request->user() && $request->user()->role === \App\Models\User::ROLE_ADMIN;
+                    $user = $request->user();
+                    return $user && ! $user->isSuperAdmin() && $user->role === \App\Models\User::ROLE_ADMIN;
                 }),
 
             // Editable Gender Dropdown for both Admins and Employees
@@ -85,7 +86,15 @@ class NovaServiceProvider extends NovaApplicationServiceProvider
             Text::make('Role', 'role_display')
                 ->resolveUsing(function () {
                     $user = auth()->user();
-                    return ($user?->role === \App\Models\User::ROLE_ADMIN) ? 'Administrator' : 'Employee';
+                    if (! $user) {
+                        return 'N/A';
+                    }
+
+                    if ($user->isSuperAdmin()) {
+                        return \App\Models\User::ROLE_SUPER_ADMIN;
+                    }
+
+                    return ($user->role === \App\Models\User::ROLE_ADMIN) ? 'Administrator' : 'Employee';
                 })
                 ->withMeta(['extraAttributes' => ['class' => 'pointer-events-none select-none', 'tabindex' => '-1']])
                 ->fillUsing(fn () => null),
@@ -184,7 +193,7 @@ class NovaServiceProvider extends NovaApplicationServiceProvider
         ];
 
         // Only add the Daily Quota progress bar if the user is NOT admin@yopmail.com
-        if (auth()->user()?->email !== 'admin@yopmail.com') {
+        if (! auth()->user()?->isSuperAdmin()) {
             $cards[] = (new ProgressBar)->options([
                 'title' => "Daily Quota: {$quota} | Sold: {$orderToday}",
                 'percentage' => $quota_percentage,
@@ -212,10 +221,16 @@ class NovaServiceProvider extends NovaApplicationServiceProvider
     public function tools()
     {
         return [
-            // Allow both admins and employees to access profile/settings tools
-            (new ProfileTool)->canSee(fn () => config('novax.profile_enabled', true)),
-            (new BackupTool)->canSee(fn () => config('novax.back_up_enabled') && auth()->user()->role === \App\Models\User::ROLE_ADMIN),
-            (new NovaSettings), // Enabled for all users so they can see their private information under settings
+            (new ProfileTool)->canSee(function ($request) {
+                return config('novax.profile_enabled', true)
+                    && ! ($request->user()?->isSuperAdmin() ?? false);
+            }),
+            (new BackupTool)->canSee(function ($request) {
+                return config('novax.back_up_enabled')
+                    && auth()->user()->role === \App\Models\User::ROLE_ADMIN
+                    && ! ($request->user()?->isSuperAdmin() ?? false);
+            }),
+            (new NovaSettings),
         ];
     }
 
@@ -227,7 +242,7 @@ class NovaServiceProvider extends NovaApplicationServiceProvider
     public function register()
     {
         $this->app->bind(
-            \Laravel\Nova\Http\Controllers\ForgotPasswordController::class, 
+            \Laravel\Nova\Http\Controllers\ForgotPasswordController::class,
             \App\Http\Controllers\ForgotPasswordController::class
         );
     }

@@ -18,9 +18,15 @@ use Laravel\Nova\Http\Requests\NovaRequest;
 class User extends Resource
 {
     public static $group = "";
+
     public static function availableForNavigation(Request $request)
     {
-        return auth()->user()->role === \App\Models\User::ROLE_ADMIN;
+        return $request->user()?->isSuperAdmin() ?? false;
+    }
+
+    public static function authorizedToViewAny(Request $request)
+    {
+        return $request->user()?->isSuperAdmin() ?? false;
     }
 
     public static $model = \App\Models\User::class;
@@ -37,14 +43,14 @@ class User extends Resource
 
     public function authorizedToUpdate(Request $request)
     {
-        if (auth()->user()->role !== \App\Models\User::ROLE_ADMIN) {
+        if (! ($request->user()?->isSuperAdmin() ?? false)) {
             return false;
         }
 
         if ($this->resource->exists && isset($this->resource->status) && $this->resource->status === 'ARCHIVE') {
             return false;
         }
-        if ($this->email === 'admin@yopmail.com') {
+        if (strtolower((string) $this->email) === 'admin@yopmail.com') {
             return false;
         }
 
@@ -54,6 +60,7 @@ class User extends Resource
     public function fields(Request $request)
     {
         $isArchived = isset($this->status) && $this->status === 'ARCHIVE';
+        $isSuperAdminRow = strtolower((string) $this->email) === 'admin@yopmail.com';
 
         return [
             Select::make('Role')
@@ -61,6 +68,13 @@ class User extends Resource
                     \App\Models\User::ROLE_ADMIN => 'Administrator',
                     \App\Models\User::ROLE_EMPLOYEE => 'Employee',
                 ])
+                ->displayUsing(function ($value) {
+                    if ($this->isSuperAdmin()) {
+                        return \App\Models\User::ROLE_SUPER_ADMIN;
+                    }
+
+                    return $this->role_display;
+                })
                 ->rules('required')
                 ->sortable()
                 ->canSee(function ($request) use ($isArchived) {
@@ -110,27 +124,26 @@ class User extends Resource
                     return true;
                 }),
 
-            // 👇 Changed to Number field mapped to 'quota' column so admins can edit it
             // Quota: Editable for all users except admin@yopmail.com
             Number::make('Quota', 'quota')
                 ->sortable()
                 ->rules('nullable', 'integer', 'min:0')
                 ->canSee(fn () => !$isArchived)
-                ->displayUsing(function ($value) {
-                    return $this->email === 'admin@yopmail.com' ? '—' : $value;
+                ->displayUsing(function ($value) use ($isSuperAdminRow) {
+                    return $isSuperAdminRow ? '—' : $value;
                 })
                 ->withMeta([
-                    'readonly' => $this->email === 'admin@yopmail.com',
+                    'readonly' => $isSuperAdminRow,
                 ]),
 
-            Text::make('Daily Progress', function () {
-                if ($this->email === 'admin@yopmail.com') {
+            Text::make('Daily Progress', function () use ($isSuperAdminRow) {
+                if ($isSuperAdminRow) {
                     return '—';
                 }
 
                 $progress = $this->orders()->whereStatus(\App\Models\Order::STATUS_CONFIRMED)->whereDate('created_at', now())->count();
                 $quota = $this->quota ?? 0;
-                
+
                 return "
                     <div style='display: flex; align-items: center; gap: 8px;'>
                         <progress value='{$progress}' max='{$quota}' style='width: 100px;'></progress>
@@ -147,14 +160,14 @@ class User extends Resource
                 ->hideWhenCreating()
                 ->hideWhenUpdating()
                 ->hideFromIndex(),
-            
+
             DateTime::make('Created At', 'created_at')
                 ->sortable()
                 ->exceptOnForms()
                 ->hideFromIndex(),
 
-            Text::make('Created By', function () {
-                if ($this->email === 'admin@yopmail.com') {
+            Text::make('Created By', function () use ($isSuperAdminRow) {
+                if ($isSuperAdminRow) {
                     return '—';
                 }
 

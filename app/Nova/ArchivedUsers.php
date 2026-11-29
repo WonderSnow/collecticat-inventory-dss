@@ -34,7 +34,12 @@ class ArchivedUser extends Resource
 
     public static function availableForNavigation(Request $request)
     {
-        return auth()->user()->role === \App\Models\User::ROLE_ADMIN;
+        return $request->user()?->isSuperAdmin() ?? false;
+    }
+
+    public static function authorizedToViewAny(Request $request)
+    {
+        return $request->user()?->isSuperAdmin() ?? false;
     }
 
     // authorizedToCreate is static in Nova
@@ -68,6 +73,13 @@ class ArchivedUser extends Resource
                     \App\Models\User::ROLE_ADMIN => 'Administrator',
                     \App\Models\User::ROLE_EMPLOYEE => 'Employee',
                 ])
+                ->displayUsing(function ($value) {
+                    if ($this->isSuperAdmin()) {
+                        return \App\Models\User::ROLE_SUPER_ADMIN;
+                    }
+
+                    return $this->role_display;
+                })
                 ->sortable(),
 
             Text::make('Name')
@@ -93,7 +105,7 @@ class ArchivedUser extends Resource
                 ->hideFromIndex(),
 
             Text::make('Created By', function () {
-                if ($this->email === 'admin@yopmail.com') {
+                if (strtolower((string) $this->email) === 'admin@yopmail.com') {
                     return '—';
                 }
 
@@ -103,7 +115,7 @@ class ArchivedUser extends Resource
                     ->first();
 
                 return $audit && $audit->user ? $audit->user->name : 'Inventory Administrator';
-            }) ->hideFromIndex(),
+            })->hideFromIndex(),
         ];
     }
 

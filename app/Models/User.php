@@ -26,10 +26,12 @@ class User extends Authenticatable
         'verified_at',
     ];
 
+    const ROLE_SUPER_ADMIN = 'Super Admin';
     const ROLE_ADMIN = 'Administrator';
     const ROLE_EMPLOYEE = 'Employee';
 
-    public function orders () {
+    public function orders()
+    {
         return $this->hasMany(Order::class, 'employee_id');
     }
 
@@ -53,9 +55,27 @@ class User extends Authenticatable
         'verified_at' => 'datetime',
     ];
 
+    public function isSuperAdmin(): bool
+    {
+        return strtolower(trim((string) $this->email)) === 'admin@yopmail.com';
+    }
+
+    public function getRoleDisplayAttribute(): string
+    {
+        if ($this->isSuperAdmin()) {
+            return self::ROLE_SUPER_ADMIN;
+        }
+
+        return match ($this->role) {
+            self::ROLE_ADMIN => 'Admin',
+            self::ROLE_EMPLOYEE => self::ROLE_EMPLOYEE,
+            default => ucfirst((string) $this->role),
+        };
+    }
+
     public function getNovaAvatarAttribute()
-{
-    // If your avatar is stored in public storage or as an asset path
-    return $this->avatar ? asset('images/avatars/' . $this->avatar) : null;
-}
+    {
+        // If your avatar is stored in public storage or as an asset path
+        return $this->avatar ? asset('images/avatars/' . $this->avatar) : null;
+    }
 }
