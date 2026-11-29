@@ -17,9 +17,6 @@ class Dss extends Resource
 
     public static function availableForNavigation(Request $request)
     {
-        if ($request->user()?->isSuperAdmin()) {
-        return false;
-    }
         return auth()->user()->role === \App\Models\User::ROLE_ADMIN;
     }
 

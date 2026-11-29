@@ -336,10 +336,6 @@ class Product extends Resource
 
     public static function availableForNavigation(Request $request)
     {
-        if ($request->user()?->isSuperAdmin()) {
-            return false;
-        }
-
         return true;
     }
 }

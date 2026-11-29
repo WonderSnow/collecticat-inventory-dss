@@ -236,10 +236,12 @@ class InventoryAudit extends Resource
 
     public static function authorizedToViewAny(Request $request)
     {
-        if ($request->user()?->isSuperAdmin()) {
+        $user = $request->user();
+
+        if (! $user) {
             return false;
         }
 
-        return $request->user()?->role === \App\Models\User::ROLE_ADMIN;
+        return $user->isSuperAdmin() || $user->role === \App\Models\User::ROLE_ADMIN;
     }
 }
