@@ -127,7 +127,17 @@ class User extends Resource
             // Quota: Editable for all users except admin@yopmail.com
             Number::make('Quota', 'quota')
                 ->sortable()
-                ->rules('nullable', 'integer', 'min:0')
+                ->rules(function (NovaRequest $request) {
+                    $selectedRole = $request->input('role') ?? $this->role;
+                    $min = $selectedRole === \App\Models\User::ROLE_ADMIN ? 0 : 10;
+
+                    return [
+                        'nullable',
+                        'integer',
+                        "min:{$min}",
+                        'max:100',
+                    ];
+                })
                 ->canSee(fn () => !$isArchived)
                 ->displayUsing(function ($value) use ($isSuperAdminRow) {
                     return $isSuperAdminRow ? '—' : $value;
